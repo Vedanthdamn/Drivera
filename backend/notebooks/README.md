@@ -293,3 +293,49 @@ The model predicts almost everything as Aggressive.
 Not drawing a firm conclusion or attempting another fix here — reporting the
 numbers as instructed so the next diagnostic step can be chosen deliberately
 rather than assumed.
+
+---
+
+## Strategy shift: session-level classification
+
+The row-level model above (35.47%) was replaced with a session-level one:
+instead of predicting Class per sensor row, aggregate each trip into one row
+of summary statistics and predict Class per trip. This directly targets the
+label-noise candidate cause flagged above (a per-row model being trained on
+a per-session label).
+
+## 07_session_classifier_prep.py
+
+Groups `combined_sessions.csv` by `session_id` and computes one row of
+summary statistics per trip: mean acceleration per axis, resultant
+acceleration magnitude mean/max/variance/std, resultant gyro magnitude
+mean/max/variance/std, and mean/max/std of jerk (rate of change of
+acceleration magnitude). Labels reuse the same rule-based Class already
+assigned per session in `05_load_new_dataset.py` — not the S/R/E folder
+suffix (that was considered and rejected again here for the same reason as
+before: S/R means trip direction, not behavior). Saves
+`data/processed/session_features.csv` (20 trips x 17 features).
+
+Trips per class: Normal 6, Aggressive 7, Risky 7 — unchanged from the
+row-level dataset, since it's the same 20 sessions just aggregated.
+
+## 08_train_session_model.py
+
+70/30 session-level split (stratified by class: 14 train / 6 test, 2 test
+trips per class), RandomForest and XGBoost trained on the 17 aggregate
+features.
+
+| Model | Test accuracy |
+|---|---|
+| Row-level classifier (previous approach) | 35.47% |
+| Session-level, RandomForest | **66.67%** (4/6) |
+| Session-level, XGBoost | 33.33% (2/6) |
+
+RandomForest cleared the 65% bar and was saved to
+`backend/models/session_classifier.pkl` /
+`backend/models/session_feature_schema.json`. But the confusion matrix shows
+this isn't evenly earned: both Normal and both Aggressive test trips were
+classified correctly, while **both Risky test trips were misclassified as
+Aggressive** (Risky F1 = 0.0 on this split). With only 6 test trips this is
+a small-sample result — full detail, including the star-mapping
+implications, is in `backend/app/README.md`.

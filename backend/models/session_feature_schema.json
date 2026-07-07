@@ -1,0 +1,31 @@
+{
+  "feature_columns": [
+    "AccX_mean",
+    "AccY_mean",
+    "AccZ_mean",
+    "AccMag_mean",
+    "AccMag_max",
+    "AccMag_var",
+    "AccMag_std",
+    "GyroX_mean",
+    "GyroY_mean",
+    "GyroZ_mean",
+    "GyroMag_mean",
+    "GyroMag_max",
+    "GyroMag_var",
+    "GyroMag_std",
+    "Jerk_mean",
+    "Jerk_max",
+    "Jerk_std"
+  ],
+  "classes": [
+    "Normal",
+    "Aggressive",
+    "Risky"
+  ],
+  "model_type": "RandomForest",
+  "test_accuracy": 0.6667,
+  "n_train_sessions": 14,
+  "n_test_sessions": 6,
+  "dataset": "Driver Behavior Detection Using Smartphone (Mendeley 9vr83n7z5j), session-level aggregate features, rule-based Normal/Aggressive/Risky labels"
+}

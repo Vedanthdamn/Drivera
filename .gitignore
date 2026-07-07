@@ -8,6 +8,7 @@ data/processed/*
 backend/models/*
 !backend/models/.gitkeep
 !backend/models/feature_schema.json
+!backend/models/session_feature_schema.json
 
 # Original dataset archive(s)
 archive*/
