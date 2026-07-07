@@ -1,10 +1,25 @@
 # Notebooks
 
-Scripts in this folder cover the data + model phase for Drivera, run in order
-against the `outofskills/driving-behavior` dataset
-(`data/raw/train_motion_data.csv`, `data/raw/test_motion_data.csv`).
+Scripts in this folder cover the data + model phase for Drivera.
 
-## 01_explore.py
+## Dataset switch (scripts 01-04 are superseded)
+
+Scripts `01_explore.py` through `04_normalize_and_retrain.py` were run against
+the `outofskills/driving-behavior` dataset. That dataset turned out to be
+structurally broken for this task: each of its three classes (SLOW/NORMAL/
+AGGRESSIVE) was exactly one long recording session, in both the train and
+test files. No model, feature set, or normalization technique could fix
+this (see the write-ups below) because there was no independent session
+variety to learn from - the model could only ever memorize "this one SLOW
+drive, this one NORMAL drive, this one AGGRESSIVE drive."
+
+Scripts `05_load_new_dataset.py` onward switch to the "Driver Behavior
+Detection Using Smartphone" dataset (Mendeley, DOI 9vr83n7z5j), which has
+many independent trips - the thing that was actually missing. The old
+sections below are kept as a record of that diagnosis; they no longer
+reflect the data in `data/raw/`.
+
+## 01_explore.py (old dataset, superseded)
 
 Loads both CSVs and reports:
 - Class balance (SLOW/NORMAL/AGGRESSIVE counts and percentages)
@@ -26,7 +41,7 @@ Saves distribution plots to `data/processed/plots/`:
 - Each file is not a shuffled collection of independent samples — it's three
   long contiguous recordings, one per class, in sequence.
 
-## 02_features.py
+## 02_features.py (old dataset, superseded)
 
 Adds derived features and saves engineered sets to `data/processed/`
 (`train_features.csv`, `test_features.csv`):
@@ -44,7 +59,7 @@ within contiguous same-class blocks (grouped by a block id derived from
 consecutive `Class` values) — this stops any window or diff from mixing rows
 across a class boundary.
 
-## 03_train_model.py
+## 03_train_model.py (old dataset, superseded)
 
 Trains a `RandomForestClassifier` (300 trees, `min_samples_leaf=2`) on the
 engineered features to predict `Class`, evaluates on the held-out test set,
@@ -99,7 +114,7 @@ session variety to learn from. Fixing it would need more independent
 recording sessions per class (ideally many short drives rather than one long
 one per class), not a fancier algorithm.
 
-## 04_normalize_and_retrain.py
+## 04_normalize_and_retrain.py (old dataset, superseded)
 
 Tests a fix for the generalization gap: z-score every feature (raw and
 engineered) within its own recording session, separately for train and test
@@ -155,3 +170,126 @@ diagnosis stands: the real fix is more independent recording sessions per
 class (many short drives instead of one long one per class), which this
 dataset doesn't have. Holding off on a second dataset until we decide
 together whether to pursue that next.
+
+---
+
+## New dataset: Driver Behavior Detection Using Smartphone (Mendeley 9vr83n7z5j)
+
+## 05_load_new_dataset.py
+
+Loads and combines the new dataset. The zip's real structure doesn't match
+the dataset's short description and isn't documented anywhere in the
+download itself, so it was reverse-engineered by extraction + cross-checking
+the dataset's companion paper (Wawage, *Data in Brief*, 2022, PMC8914310):
+
+- `data/raw/Daywise data/Day-<N><suffix>/` — a twice-daily commute over 7
+  days. The suffix is **trip direction, not a behavior label**: `S` =
+  outbound ("start") trip, `R` = return trip (confirmed against the paper's
+  Table 4, and against the data itself — Day-5 and Day-7 have no `R` folder,
+  exactly matching the two days the paper lists with no return-trip time). A
+  few extra `E`/`E1`/`E2`/`E3` folders on Day-3/Day-4 are undocumented.
+- `data/raw/Driver-1` … `Driver-7` — a separate, earlier data collection
+  (different dates), one continuous trip per folder.
+- Two Daywise trips, `Day-2R` and `Day-6R`, have no `Gyroscope.csv` at all
+  and are skipped. `Day-4E1` has effectively no data (1 accelerometer row)
+  and is dropped as a degenerate recording.
+- **The dataset ships with no ground-truth Normal/Aggressive/Risky labels
+  anywhere** — confirmed against the companion paper, which describes this
+  as a raw dataset meant for others to build classification on top of. There
+  is no label column and no separate labels file.
+
+**Sensor alignment:** within a trip, `Accelerometer.csv` and `Gyroscope.csv`
+are sampled independently — e.g. 94,627 vs 97,495 rows for the same trip.
+The per-row `Timestamp` column is only minute-resolution; the real clock is
+`Milliseconds`, a continuously increasing elapsed-time counter since the
+trip started (~10ms between samples). The two sensor files are joined with
+`pd.merge_asof(..., direction="nearest", tolerance=25ms)` — 25ms was checked
+empirically and gives a 100% match rate against the ~10ms sample interval on
+a sample trip.
+
+**Label derivation (rule-based, not verified ground truth):** since there's
+no ground truth, each session gets a composite "risk score" from four
+session-level indicators — std of resultant acceleration magnitude, std of
+resultant gyro magnitude, 95th percentile of resultant gyro magnitude, and
+95th percentile of absolute jerk — each z-scored across all sessions, then
+averaged. Sessions are ranked by this score and split into equal thirds:
+bottom third = Normal, middle third = Aggressive, top third = Risky. This is
+an explicit heuristic, chosen because it was the option selected over
+waiting for a labeled data source or hand-picking an unverified folder-name
+mapping (both discussed and rejected). It should be treated as a first-pass
+proxy label, not fact.
+
+### Session counts (the number that matters most)
+
+| Class | Sessions |
+|---|---|
+| Normal | 6 |
+| Aggressive | 7 |
+| Risky | 7 |
+| **Total** | **20** |
+
+Up from **1 session per class** in the old dataset. Combined dataset (row
+level, all 20 sessions) saved to `data/processed/combined_sessions.csv`
+(1,694,359 rows).
+
+## 06_session_split.py
+
+Splits by whole `session_id` — an entire trip goes to either train or test,
+never both — holding out roughly 20-25% of sessions per class (exact
+percentages vary since class sizes are small: 1/6, 2/7, 2/7).
+
+| Class | Train sessions | Test sessions | Test % |
+|---|---|---|---|
+| Normal | 5 | 1 | 16.7% |
+| Aggressive | 5 | 2 | 28.6% |
+| Risky | 5 | 2 | 28.6% |
+
+Test sessions: `Day-1R, Day-1S, Day-3E, Day-3R, Day-4R`. Saves
+`train_sessions_raw.csv` / `test_sessions_raw.csv` / `session_split.json`.
+
+## 07_features_v2.py
+
+Same derived features as `02_features.py` (resultant magnitude, jerk,
+10-row rolling mean/std/max), but scoped by `session_id` instead of the old
+same-class block, since every session here is a genuinely distinct trip.
+Saves `train_features_v2.csv` / `test_features_v2.csv`.
+
+## 08_train_model_v2.py
+
+Trains RandomForest and XGBoost on the session-based split.
+
+### Results
+
+| Model | Test accuracy |
+|---|---|
+| Old dataset baseline (1 session/class, RandomForest) | 48.96% |
+| New dataset, RandomForest | 35.47% |
+| New dataset, XGBoost | 31.95% |
+
+Both are **worse** than the old baseline and far below the 65% bar, so
+`backend/models/driving_classifier.pkl` and `feature_schema.json` were left
+untouched (still the old dataset's model).
+
+Per-class F1 (RandomForest): Normal 0.034, Aggressive 0.510, Risky 0.099.
+The model predicts almost everything as Aggressive.
+
+### Diagnosis so far (reported, not chased further per plan)
+
+- **Same overfitting signature as before:** in-sample train accuracy is
+  99.999% vs 35.47% test accuracy. More sessions didn't fix the train/test
+  gap here.
+- **The test set is badly imbalanced and one class is mostly noise:** the
+  held-out Risky class is 8,366 rows, but 463 of them are the *entire*
+  `Day-3R` trip (a near-empty ~4.6-second recording) — so Risky's test
+  metrics are dominated by one tiny, low-signal session.
+- **A real candidate cause, not yet confirmed:** labels here are derived
+  from a whole-session aggregate rank (risk_score), but the model is asked
+  to predict Class from individual rows. A single row or 10-row window
+  doesn't necessarily reflect its whole trip's aggregate rank, so there may
+  be a hard label-noise ceiling baked into the rule-based labeling approach
+  itself, separate from the session-generalization problem the new dataset
+  was meant to fix.
+
+Not drawing a firm conclusion or attempting another fix here — reporting the
+numbers as instructed so the next diagnostic step can be chosen deliberately
+rather than assumed.
