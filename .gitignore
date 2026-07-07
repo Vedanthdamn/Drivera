@@ -4,9 +4,10 @@ data/raw/*
 data/processed/*
 !data/processed/.gitkeep
 
-# Model artifacts
+# Model artifacts (schema is small metadata, keep it tracked)
 backend/models/*
 !backend/models/.gitkeep
+!backend/models/feature_schema.json
 
 # Original dataset archive(s)
 archive*/

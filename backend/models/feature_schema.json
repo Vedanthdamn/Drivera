@@ -1,0 +1,27 @@
+{
+  "feature_columns": [
+    "AccX",
+    "AccY",
+    "AccZ",
+    "GyroX",
+    "GyroY",
+    "GyroZ",
+    "AccMag",
+    "GyroMag",
+    "JerkX",
+    "JerkY",
+    "JerkZ",
+    "JerkMag",
+    "AccMag_roll_mean",
+    "AccMag_roll_std",
+    "AccMag_roll_max",
+    "GyroMag_roll_mean",
+    "GyroMag_roll_std",
+    "GyroMag_roll_max"
+  ],
+  "classes": [
+    "SLOW",
+    "NORMAL",
+    "AGGRESSIVE"
+  ]
+}
