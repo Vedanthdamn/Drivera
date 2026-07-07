@@ -1,10 +1,19 @@
-"""Score a trip's raw sensor data into a 0-5 star driving-safety rating.
+"""Score a trip's raw sensor data into a 0-5 star driving-safety rating,
+plus a complementary list of discrete rule-based events for context.
 
-Uses the session-level classifier trained in
-backend/notebooks/08_train_session_model.py: a trip's whole-recording
-aggregate statistics (mean/max/variance of acceleration, gyro, and jerk) are
-fed through a RandomForest that predicts Normal/Aggressive/Risky, which is
-then mapped to a star rating.
+Two independent, clearly separated layers:
+- star_rating: the session-level classifier trained in
+  backend/notebooks/08_train_session_model.py. A trip's whole-recording
+  aggregate statistics (mean/max/variance of acceleration, gyro, and jerk)
+  are fed through a RandomForest that predicts Normal/Aggressive/Risky,
+  which is then mapped to a star rating.
+- events: backend/app/event_detector.py's purely rule-based, physics-
+  threshold event list (harsh braking, rapid acceleration, sharp turns,
+  excessive jerk). No training data or labels involved.
+
+The event list does not feed into or adjust the star rating - it exists to
+explain context around it (e.g. a trip the classifier can't confidently tell
+apart from another can still show a visibly different event profile).
 """
 
 import json
@@ -13,6 +22,8 @@ import pickle
 
 import numpy as np
 import pandas as pd
+
+from event_detector import detect_events, summarize_events
 
 _APP_DIR = os.path.dirname(os.path.abspath(__file__))
 MODEL_PATH = os.path.join(_APP_DIR, "..", "models", "session_classifier.pkl")
@@ -79,9 +90,13 @@ class StarScorer:
         self.classes = self.schema["classes"]
 
     def score(self, sensor_df):
-        """Score one trip's raw sensor data. Returns a dict with
-        predicted_class, confidence, stars, and the raw aggregate feature
-        values used, for transparency.
+        """Score one trip's raw sensor data. Returns a dict with two
+        clearly separate top-level sections:
+
+        - star_rating: predicted_class, confidence, stars, and the raw
+          aggregate feature values used (ML classifier output).
+        - events: the rule-based event list and a short human-readable
+          summary (event_detector output; does not affect star_rating).
         """
         raw_features = compute_trip_features(sensor_df)
 
@@ -94,11 +109,21 @@ class StarScorer:
 
         stars = CLASS_TO_STARS[predicted_class]
 
+        events = detect_events(sensor_df)
+
         return {
-            "predicted_class": predicted_class,
-            "confidence": round(confidence, 4),
-            "stars": stars,
-            "raw_features": {k: (None if v != v else round(float(v), 4)) for k, v in raw_features.items()},
+            "star_rating": {
+                "predicted_class": predicted_class,
+                "confidence": round(confidence, 4),
+                "stars": stars,
+                "raw_features": {
+                    k: (None if v != v else round(float(v), 4)) for k, v in raw_features.items()
+                },
+            },
+            "events": {
+                "list": events,
+                "summary": summarize_events(events),
+            },
         }
 
 

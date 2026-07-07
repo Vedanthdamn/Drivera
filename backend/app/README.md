@@ -2,7 +2,13 @@
 
 `star_scorer.py` turns a trip's raw sensor data into a 0-5 star driving
 safety rating, using the session-level classifier trained in
-`backend/notebooks/08_train_session_model.py`.
+`backend/notebooks/08_train_session_model.py`, plus a complementary list of
+discrete events from `event_detector.py` - a purely rule-based, physics-
+threshold layer that needs no training data or labels at all, so it
+sidesteps every labeling problem this project has hit. The two are combined
+in one call but kept clearly separate in the output: the star rating comes
+from the ML classifier, the event list comes from rules, and the event list
+does not feed back into or adjust the star rating.
 
 ## Why session-level instead of row-level
 
@@ -61,9 +67,9 @@ Risky as a middle ground between the two. This is a product/semantic choice
 (see `CLASS_TO_STARS` in `star_scorer.py`) - tune it there if a different
 ordering is wanted.
 
-## Sanity check (Step 4)
+## Star-rating-only sanity check (earlier pass, before events existed)
 
-Ran 8 trips spanning the dataset's range through the scorer:
+Ran 8 trips spanning the dataset's range through the classifier alone:
 
 | Trip | True class | Predicted | Confidence | Stars | AccMag std | Jerk max | GyroMag std |
 |---|---|---|---|---|---|---|---|
@@ -76,50 +82,144 @@ Ran 8 trips spanning the dataset's range through the scorer:
 | Day-4E3 | Risky | **Aggressive** | 0.553 | 2 | 1.142 | 12.57 | 0.223 |
 | Day-1S | Risky | Risky | 0.937 | 3 | 0.935 | 22.67 | 0.482 |
 
-**Does the ranking make intuitive sense?** Partly, and in an instructive
-way:
+The coarse split (calm vs not-calm) was right, but `Day-4E3` - the trip with
+the single highest acceleration variability of all 20 trips - got
+misclassified as Aggressive instead of Risky, landing at the same 2 stars as
+visibly calmer trips. This was the motivation for adding the event detector
+below: give a user (or a debugging engineer) a second, independent signal
+that doesn't rely on the classifier getting the Aggressive/Risky boundary
+right.
 
-- The coarse split is right: the calmest trips (Driver-6, Driver-4, lowest
-  acceleration/gyro/jerk variability across the board) land at 5 stars, and
-  the visibly rougher trips land at 2-3 stars. That ordering matches
-  eyeballing the raw numbers.
-- But the fine-grained ordering has a real problem. `Day-4E3` has the
-  **single highest acceleration variability of all 20 trips**
-  (`AccMag_std` = 1.142, well above every other trip including `Day-1S`) -
-  by eye, this looks like the roughest recording in the dataset. It gets
-  labeled Risky by the rule-based scheme but predicted Aggressive by the
-  model, landing at 2 stars: the same rating as `Day-4S` and `Day-3E`, which
-  are visibly calmer by every one of these statistics. That's the same
-  Risky/Aggressive confusion the test-set confusion matrix showed, now
-  visible on an individual trip a person would look at and call "the jerky
-  one." Because of the current star mapping (Risky=3 sits above
-  Aggressive=2), a misclassified Risky trip doesn't just get the wrong
-  label - it can land on the wrong side of the "worse than a calmer trip"
-  comparison a user would actually notice.
+## Event detector (Steps 1-2)
 
-Net: the scorer is usable for the easy case (separating clearly calm from
-clearly not-calm driving) but not yet reliable for distinguishing
-Aggressive from Risky specifically. That's consistent with what the 6-trip
-test set already showed, not a new failure - the value of this sanity check
-is confirming it's visible on individual, inspectable trips too.
+`event_detector.py` scans a trip's raw sensor rows for four kinds of
+discrete event, each tagged mild/moderate/severe by how far past threshold
+it went:
 
-## `star_scorer.py` usage
+| Event | Signal | Mild | Moderate | Severe | Source |
+|---|---|---|---|---|---|
+| Harsh braking | dynamic accel, dominant axis, negative | 3 m/s² (~0.3g) | 5 m/s² (~0.5g) | 7 m/s² (~0.7g) | Telematics/fleet "harsh event" thresholds cluster around 0.265-0.3g; naturalistic driving studies (e.g. VTTI teen-driver research) use ≤-0.45g to -0.5g for "hard braking"; severe set near the upper end of commonly cited panic-braking ranges |
+| Rapid acceleration | dynamic accel, dominant axis, positive | 3 m/s² | 5 m/s² | 7 m/s² | Same bands applied symmetrically to the positive direction, standard practice in the telematics literature reviewed |
+| Sharp turn | resultant gyro magnitude | 15 deg/s | 25 deg/s | 35 deg/s | Vehicle-dynamics/ESC literature: normal driving is under ~5 deg/s, sharp turns run ~10-20 deg/s, stability-control systems typically intervene above ~30 deg/s |
+| Excessive jerk | rate of change of dynamic accel magnitude | 5 m/s³ | 10 m/s³ | 20 m/s³ | Scaled up from ISO 22179's adaptive-cruise-control comfort jerk bound (2.5-5 m/s³) - real harsh human driving is expected to exceed automated-comfort limits by a small integer multiple |
+
+Every threshold is a named constant at the top of `event_detector.py`, not
+an inline magic number.
+
+**Two dataset-specific calibration decisions, both checked against this
+project's actual data rather than assumed:**
+
+1. **Gyro units.** The dataset's own paper labels gyroscope columns as
+   degrees/second, but the raw values are implausibly small at that scale -
+   the 99.9th percentile of resultant gyro magnitude across the whole
+   dataset is only ~2.5 in the raw units, and even the single largest gyro
+   spike in the whole dataset (Day-6S, ~15.6) would be a trivial rotation if
+   that were really deg/s, yet it lines up in time with a simultaneous
+   accel spike of +16.8 m/s² deviation from baseline (checked directly: the
+   two extremes co-occur within the same ~80ms window) - a real physical
+   jolt large enough to produce that much force should also produce a
+   non-trivial rotation, not a token one. Android's gyroscope sensor API
+   returns rad/s by default regardless of what an app's documentation
+   claims; treating the raw values as rad/s and converting to deg/s
+   (x57.2958) puts the data's spike distribution right in line with the
+   normal/sharp-turn/emergency bands cited above. `event_detector.py` does
+   this conversion; if the phones were somehow reconfigured to report true
+   deg/s, every sharp-turn threshold in this table would need dividing by
+   ~57.
+2. **Gravity/orientation removal.** Raw `AccX/Y/Z` is dominated by gravity
+   plus the phone's mounting orientation - resultant magnitude sits around
+   9.6-10.6 m/s² at rest, not near 0, and that baseline varies by session
+   (confirmed earlier in this project - see `backend/notebooks/README.md`).
+   "Dynamic" acceleration is computed per trip by subtracting that trip's
+   own median AccX/Y/Z before any threshold is applied, and the "dominant
+   axis" used for harsh-braking/rapid-acceleration is whichever axis has
+   the largest dynamic variance in that trip (a lightweight proxy for the
+   vehicle's primary direction of motion, since true heading isn't
+   available without full sensor fusion).
+
+**A data-quality issue that shaped the jerk calculation:** a large fraction
+of this dataset's rows share an identical millisecond timestamp (the
+recording app appears to batch-deliver sensor readings and timestamp the
+whole batch at write time, not per-reading) - as high as 63% of rows in one
+trip (`Driver-6`). Computing jerk as `Δaccel / Δt` against a zero or
+near-zero `Δt` produces spurious, physically meaningless spikes rather than
+real signal. `event_detector.py` leaves jerk undefined (skips it, does not
+substitute a fabricated time delta) for any consecutive-sample pair with
+less than 5ms of real elapsed time between them, and only computes it
+across pairs with a reliable gap. This does not fully solve the underlying
+issue - see the Known Limitations section below.
+
+Events within 500ms of each other collapse into a single event (keyed on
+its peak value) rather than being counted once per sample, since a single
+physical maneuver spans many consecutive samples above threshold.
+
+## Combined sanity check (Step 3)
+
+Reran the same 8 trips through the combined scorer (star rating + events):
+
+| Trip | True class | Stars | Events | Severe/Mod/Mild | Summary |
+|---|---|---|---|---|---|
+| Driver-6 | Normal | 5 | 48 | 21 / 15 / 12 | 4 sharp turns, 40 excessive jerk events, 4 rapid acceleration events |
+| Driver-4 | Normal | 5 | 27 | 3 / 5 / 19 | 16 sharp turns, 2 harsh braking, 7 rapid acceleration, 2 excessive jerk |
+| Day-2S | Normal | 5 | 17 | 10 / 4 / 3 | 2 rapid acceleration, 8 sharp turns, 2 harsh braking, 5 excessive jerk |
+| Day-4S | Aggressive | 2 | 25 | 10 / 4 / 11 | 9 rapid acceleration, 2 excessive jerk, 1 harsh braking, 13 sharp turns |
+| Day-6S | Aggressive | 2 | 23 | 9 / 1 / 13 | 12 rapid acceleration, 1 harsh braking, 2 excessive jerk, 8 sharp turns |
+| Day-3E | Aggressive | 2 | 32 | 10 / 4 / 18 | 3 rapid acceleration, 16 sharp turns, 2 excessive jerk, 11 harsh braking |
+| **Day-4E3** | Risky | 2 | **31** | **11** / 2 / 18 | 13 rapid acceleration, 2 harsh braking, 13 sharp turns, 3 excessive jerk |
+| Day-1S | Risky | 3 | 25 | 11 / 2 / 12 | 16 sharp turns, 4 harsh braking, 1 excessive jerk, 4 rapid acceleration |
+
+**Does `Day-4E3` show a noticeably higher/more severe event count than the
+other 2-star trips, the way the star rating alone couldn't surface?**
+Weak yes, not a clean win. `Day-4E3`'s severe-event count (11) is the
+highest among the four 2-star trips, edging out `Day-3E` (10) and `Day-4S`
+(10), and its total event count (31) is close behind `Day-3E`'s (32). So
+the event list does put `Day-4E3` at or near the top of its 2-star peer
+group on the metric a user would actually look at (severe events), which
+`Day-3E` also happens to reach - the margin is real but small, not the
+dramatic separation a clean confirmation would show.
+
+**An important caveat that limits how much to trust this table as-is:**
+`Driver-6` - the calmest trip in the entire dataset by every session-level
+statistic (lowest `AccMag_std`, `Jerk_max`, and `GyroMag_std` of all 20
+trips) - shows the *highest* total and severe event count of any trip here
+(48 events, 21 severe, 40 of them "excessive jerk"). This is the timestamp-
+batching artifact described above: `Driver-6` has the highest proportion of
+duplicate/near-zero-gap timestamps in the dataset, and even with the 5ms
+reliability floor, enough borderline-reliable gaps remain to generate false
+jerk events. `Driver-4` (also from the same "Driver-N" sub-collection,
+though less severely affected) shows a similar, smaller effect. Practical
+takeaway: the event list is informative and did partially deliver on its
+purpose for `Day-4E3`, but jerk-event counts specifically should not be
+trusted as comparable across trips from the "Driver-N" sub-collection
+without further cleanup of that batch-timestamp issue - flagged in Known
+Limitations rather than silently patched further, since this is now the
+second layer (after the classifier) to run into this dataset's data-quality
+issues.
+
+## Usage
 
 ```python
 import pandas as pd
 from star_scorer import score_trip
 
-# sensor_df needs columns AccX, AccY, AccZ, GyroX, GyroY, GyroZ,
+# sensor_df needs columns AccX, AccY, AccZ, GyroX, GyroY, GyroZ, Timestamp,
 # ordered by time (sorted by Timestamp if present)
 sensor_df = pd.read_csv("some_trip.csv")
 result = score_trip(sensor_df)
-# {"predicted_class": "Normal", "confidence": 0.897, "stars": 5,
-#  "raw_features": {"AccMag_std": 0.135, "Jerk_max": 3.25, ...}}
+# {
+#   "star_rating": {"predicted_class": "Normal", "confidence": 0.897,
+#                    "stars": 5, "raw_features": {"AccMag_std": 0.135, ...}},
+#   "events": {"list": [{"type": "sharp_turn", "timestamp": 12345.0,
+#                         "severity": "moderate", "value": 18.42}, ...],
+#              "summary": "4 sharp turns, 2 harsh braking events detected"}
+# }
 ```
 
 `StarScorer` (the class `score_trip` wraps) loads the model once and can be
 reused across multiple `.score(sensor_df)` calls without re-reading the
-pickle each time.
+pickle each time. `event_detector.detect_events(sensor_df)` and
+`summarize_events(events)` can also be called standalone, independent of the
+classifier.
 
 ## Known limitations
 
@@ -130,3 +230,13 @@ pickle each time.
 - The classifier reliably separates Normal from not-Normal, but not
   Aggressive from Risky - treat the 2-vs-3-star boundary as low confidence
   until that's fixed.
+- The "Driver-N" sub-collection's batched/duplicate timestamps inflate
+  jerk-event counts for at least `Driver-6` and, to a lesser extent,
+  `Driver-4`. A more thorough fix (e.g. deduplicating or resampling to a
+  fixed-rate grid per trip before computing jerk) is worth doing before
+  relying on jerk-event counts across the full dataset.
+- The "dominant axis" proxy for direction of travel (used for harsh
+  braking/rapid acceleration) is a per-trip heuristic, not true vehicle
+  heading - it can misattribute a strong lateral (cornering) acceleration
+  as if it were longitudinal if cornering dominates a particular trip's
+  dynamic variance more than braking/accelerating does.
